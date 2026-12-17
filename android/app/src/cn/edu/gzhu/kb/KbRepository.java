@@ -412,13 +412,30 @@ public final class KbRepository {
         }
     }
 
-    /** 缓存是否可用（新版结构：含原始 courses 与 jieci） */
-    public boolean hasCache() {
-        Map<String, Object> c = loadCache();
+    /** 新版缓存结构：含原始 courses 与 jieci */
+    private static boolean isNewCache(Map<String, Object> c) {
         if (c == null) return false;
         Object courses = c.get("courses");
         Object jieci = c.get("jieci");
         return courses instanceof List && jieci instanceof List && !((List<?>) jieci).isEmpty();
+    }
+
+    /**
+     * 旧版缓存（build26 及以前）：{ts, data}，data 是某一周的成品课表。
+     * 升级到新版后不能直接丢弃——学校系统挂掉时，用户还指望看到上次的课表。
+     */
+    private static Map<String, Object> legacyData(Map<String, Object> c) {
+        if (c == null) return null;
+        Map<String, Object> d = Json.obj(c.get("data"));
+        if (d == null) return null;
+        return d.get("flat") instanceof List ? d : null;
+    }
+
+    /** 缓存是否可用（新版原始数据，或旧版成品数据） */
+    public boolean hasCache() {
+        Map<String, Object> c = loadCache();
+        if (c == null) return false;
+        return isNewCache(c) || legacyData(c) != null;
     }
 
     /** 写入缓存（自动打上 ts） */
@@ -444,9 +461,25 @@ public final class KbRepository {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> cachedKb(String term, int week) {
-        if (!hasCache()) return null;
         Map<String, Object> c = loadCache();
         if (c == null) return null;
+        if (!isNewCache(c)) {
+            // 旧版缓存：只有某一周的成品，能显示就显示；切到别的周次仍需联网
+            Map<String, Object> d = legacyData(c);
+            if (d == null) return null;
+            String dx = d.get("xnxqdm") == null ? "" : String.valueOf(d.get("xnxqdm"));
+            if (term != null && !term.isEmpty() && !term.equals(dx)) return null;
+            int dweek = School.num(d.get("week"));
+            int dcur = School.num(d.get("curWeek"));
+            // 旧缓存只有那一周：请求当前周或同一周时照常显示（哪怕当时看的是别的周）；
+            // 请求其他周次才需要联网
+            if (week >= 1 && week != dweek && week != dcur) return null;
+            Map<String, Object> out = new LinkedHashMap<>(d);
+            out.put("cached", true);
+            out.put("legacy", true);
+            out.put("updatedAt", longOf(c.get("ts")));
+            return out;
+        }
         String cachedTerm = c.get("term") == null ? "" : String.valueOf(c.get("term"));
         if (term != null && !term.isEmpty() && !term.equals(cachedTerm)) return null;
 
@@ -484,13 +517,27 @@ public final class KbRepository {
         Map<String, Object> c = loadCache();
         if (c == null) return null;
         Object terms = c.get("terms");
-        if (!(terms instanceof List)) return null;
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("terms", terms);
-        // 缓存里记录的当前学期：前端优先选它，否则会退回 terms[0] 导致
-        // 和缓存不一致（换过学期的情况下会触发一次不必要的联网）
-        out.put("currentTerm", c.get("term") == null ? "" : String.valueOf(c.get("term")));
+        if (terms instanceof List) {
+            out.put("terms", terms);
+            // 缓存里记录的当前学期：前端优先选它，否则会退回 terms[0] 导致
+            // 和缓存不一致（换过学期的情况下会触发一次不必要的联网）
+            out.put("currentTerm", c.get("term") == null ? "" : String.valueOf(c.get("term")));
+            out.put("cached", true);
+            out.put("updatedAt", longOf(c.get("ts")));
+            return out;
+        }
+        // 旧版缓存没有学期列表：用课表里记的学期合成一项，至少能显示出课表
+        Map<String, Object> d = legacyData(c);
+        if (d == null) return null;
+        String dm = d.get("xnxqdm") == null ? "" : String.valueOf(d.get("xnxqdm"));
+        String mc = d.get("termName") == null ? dm : String.valueOf(d.get("termName"));
+        List<Object> one = new java.util.ArrayList<>();
+        one.add(Json.m("dm", dm, "mc", mc));
+        out.put("terms", one);
+        out.put("currentTerm", dm);
         out.put("cached", true);
+        out.put("legacy", true);
         out.put("updatedAt", longOf(c.get("ts")));
         return out;
     }
@@ -499,12 +546,24 @@ public final class KbRepository {
     public Map<String, Object> cachedWeeks() {
         Map<String, Object> c = loadCache();
         if (c == null) return null;
-        if (!hasCache()) return null;
+        if (isNewCache(c)) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("zc", School.num(c.get("curWeek")));
+            out.put("xnxqdm", c.get("term") == null ? "" : String.valueOf(c.get("term")));
+            out.put("days", c.get("days"));
+            out.put("cached", true);
+            out.put("updatedAt", longOf(c.get("ts")));
+            return out;
+        }
+        // 旧版缓存：当前周/日期在成品的 data 里
+        Map<String, Object> d = legacyData(c);
+        if (d == null) return null;
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("zc", School.num(c.get("curWeek")));
-        out.put("xnxqdm", c.get("term") == null ? "" : String.valueOf(c.get("term")));
-        out.put("days", c.get("days"));
+        out.put("zc", School.num(d.get("curWeek")));
+        out.put("xnxqdm", d.get("xnxqdm") == null ? "" : String.valueOf(d.get("xnxqdm")));
+        out.put("days", d.get("curDays") != null ? d.get("curDays") : d.get("days"));
         out.put("cached", true);
+        out.put("legacy", true);
         out.put("updatedAt", longOf(c.get("ts")));
         return out;
     }

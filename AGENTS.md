@@ -305,6 +305,34 @@ node preview.js --probe  # headless 浏览器量真实像素，验布局与登�
 
 ---
 
+### ⚠️ 2026-12-17 晚：研究生系统后端 502（不是 App 的问题）
+
+实测（同一时刻）：
+
+- **CAS 登录可用**：手工 POST（正确 rsa）返回 302 + ticket，`Location` 指向
+  `https://yjsyxt.gzhu.edu.cn/gsapp/sys/yddwdkbapp/*default/index.do?ticket=ST-...`，
+  说明账号密码、DES 加密、CAS 流程都没问题；
+- 但**跟随 ticket 到 yjsyxt 课表入口时超时**（curl 000，30s 无响应）；
+  headless Chrome 直接打开课表入口返回 **502 Bad Gateway（openresty）**；
+  门户 `gsapp/sys/emaphome/portal/index.do` 也挂起；根路径 `/` 仍 302
+  （只是 nginx 重定向，**不代表后端可用**）；
+- 结论：学校 `yjsyxt` 的 gsapp 后端故障。App 无法绕过，只能等学校恢复；
+  用户在旧版会看到"登录超时"（因为登录后卡在回跳 yjsyxt）。
+
+**已改进（build29）**：
+
+- `School.login()` 最后几跳：遇到 5xx 抛
+  `学校课表系统暂时不可用（HTTP 502），请稍后再试`；超时/断连走 `netMsg()`
+  的"连接学校系统超时…"提示；`api()` / `weeks()` 也识别 5xx。
+- **旧缓存兼容**：build29 起 `hasCache()` 也认旧版 `{ts,data}` 缓存；
+  `cachedTerms()` 会用旧数据合成一个学期项、`cachedWeeks()`/`cachedKb()` 直接返回
+  旧成品（`legacy:true`）。升级 build27+ 后即使学校还挂着，也能看到上次的课表。
+  旧缓存只有那一周，切其他周次仍需联网。
+
+**排查提示**：不要看到根路径 302 就以为系统正常；要测**课表入口本身**的响应。
+
+---
+
 ## 课表本地缓存（手动更新，2026-12 / build27 起）
 
 用户要求：课表拉下来后保存在本地，**只有手动点「更新」才联网**，不要每次打开都请求。
@@ -315,7 +343,8 @@ node preview.js --probe  # headless 浏览器量真实像素，验布局与登�
   以及 `ts`（拉取时间）。
 - **不要**改回存"某一周的成品网格"——那样切周就必须联网。
   有了 `courses + jieci`，任意周次都能本地 `KbModel.build(courses, jieci, week)` 算出来。
-- 旧格式（只有 `data` 字段）会被 `hasCache()` 判为无缓存，升级后首次打开会联网重建一次。
+- 旧格式（只有 `data` 字段）仍能显示（`legacy:true`，见上文 2026-12-17 节）；
+  联网刷新一次后会重写成新格式。旧格式只能显示那一周。
 - `cachedKb(term, week)` 返回的字段和 `/api/kb` 完全一致，另加 `cached:true`、`updatedAt`。
 - 缓存学期和请求的 `term` 不一致时 `cachedKb` 返回 null → 走联网（切学期场景）。
 

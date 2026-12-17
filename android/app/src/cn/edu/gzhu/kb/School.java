@@ -151,7 +151,12 @@ public final class School {
         int hop = 0;
         Http.Resp last = null;
         while (hop++ < 6) {
-            Http.Resp r = Http.getRetry(url, jar, html());
+            Http.Resp r;
+            try {
+                r = Http.getRetry(url, jar, html());
+            } catch (Exception e) {
+                throw new Fail(netMsg(e), false);
+            }
             last = r;
             if (r.status >= 300 && r.status < 400) {
                 String next = Http.absolute(APP_HOST, r.header("location"));
@@ -162,7 +167,16 @@ public final class School {
             break;
         }
         warmed = false; // 交给 ensureWarm() 在首次业务调用前再取一次首页
-        if (!jar.has("GS_SESSIONID")) throw new Fail("登录未建立业务会话，请稍后重试", false);
+        if (!jar.has("GS_SESSIONID")) {
+            if (isBlocked(last)) throw new Fail(MSG_BLOCKED, false);
+            int st = last == null ? 0 : last.status;
+            if (st >= 500) {
+                // 2026-12 实测：登录（CAS）成功拿到 ticket，但学校课表后端 502 Bad Gateway，
+                // 用户看到的是"登录超时/失败"，其实是学校那边挂了
+                throw new Fail("学校课表系统暂时不可用（HTTP " + st + "），请稍后再试", false);
+            }
+            throw new Fail("登录未建立业务会话，请稍后重试", false);
+        }
 
         String body = last == null ? "" : last.body;
         userName = orEmpty(first(body, "USERNAME='([^']*)'"));
@@ -236,6 +250,9 @@ public final class School {
         String url = APP_HOST + APP + "/modules/wdkb/" + name + ".do";
         Http.Resp r = Http.postRetry(url, Http.form(params), jar, apiHeaders());
         if (isBlocked(r)) throw new Fail(MSG_BLOCKED, false);
+        if (r.status >= 500) {
+            throw new Fail("学校课表系统暂时不可用（HTTP " + r.status + "），请稍后再试", false);
+        }
         if (r.status == 401) throw new Fail("登录状态已失效，请重新登录", true);
         Map<String, Object> j = Json.parseObject(r.body);
         if (j == null) throw new Fail("接口 " + name + " 返回异常(" + r.status + ")", false);
@@ -277,6 +294,9 @@ public final class School {
         String url = APP_HOST + APP + "/modules/wdkb/getXnxqdyzc.do";
         Http.Resp r = Http.postRetry(url, "", jar, apiHeaders());
         if (isBlocked(r)) throw new Fail(MSG_BLOCKED, false);
+        if (r.status >= 500) {
+            throw new Fail("学校课表系统暂时不可用（HTTP " + r.status + "），请稍后再试", false);
+        }
         if (r.status == 401) throw new Fail("登录状态已失效，请重新登录", true);
         Map<String, Object> out = new LinkedHashMap<>();
         List<Object> days = new ArrayList<>();

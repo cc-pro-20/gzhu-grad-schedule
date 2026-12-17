@@ -402,6 +402,64 @@ public class WebShellTest {
             repo2.clearCache();
         }
 
+        System.out.println("\n=== 14) 旧版缓存兼容：学校挂了也能看到上次的课表 ===");
+        {
+            // build26 及以前的缓存是 {ts, data:{某一周成品}}，没有 courses/jieci。
+            // 升级到新版后不能当作"没有缓存"——那时学校常常正好不可用。
+            cn.edu.gzhu.kb.MemoryStores.Creds creds = new cn.edu.gzhu.kb.MemoryStores.Creds();
+            creds.save("2000000000", "x");
+            cn.edu.gzhu.kb.MemoryStores.Cookies ck = new cn.edu.gzhu.kb.MemoryStores.Cookies();
+            java.util.Map<String, String> ckMap = new java.util.LinkedHashMap<>();
+            ckMap.put("GS_SESSIONID", "fake-session-for-legacy-test");
+            ck.save(ckMap);
+            KbRepository repo3 = new KbRepository(ctx, creds, ck);
+            WebShell shell3 = new WebShell(ctx, repo3);
+            repo3.clearCache();
+
+            java.util.List<Object> days = new java.util.ArrayList<>();
+            days.add(cn.edu.gzhu.kb.Json.m("xq", 1, "rq", "10.19", "jt", false));
+            java.util.List<Object> jieci = new java.util.ArrayList<>();
+            jieci.add(cn.edu.gzhu.kb.Json.m("dm", "1", "kssj", "08:30", "jssj", "09:15"));
+            java.util.List<Object> flat = new java.util.ArrayList<>();
+            flat.add(cn.edu.gzhu.kb.Json.m("xq", 1, "from", 0, "to", 1, "kcmc", "旧缓存课程",
+                "jasmc", "A101", "jsxm", "老师"));
+            java.util.Map<String, Object> data = cn.edu.gzhu.kb.Json.m(
+                "xnxqdm", "20261", "termName", "旧学期",
+                "week", 3, "curWeek", 4, "totalWeeks", 30,
+                "days", days, "curDays", days, "jieci", jieci,
+                "flat", flat, "rows", 11, "totalHeight", 800, "grid", cn.edu.gzhu.kb.Json.m());
+            java.util.Map<String, Object> legacy = cn.edu.gzhu.kb.Json.m(
+                "ts", 1797500000000L, "data", data);
+            Files.write(new File(tmp, "kb.dat").toPath(),
+                cn.edu.gzhu.kb.Json.write(legacy).getBytes(StandardCharsets.UTF_8));
+
+            check("旧版缓存也算 hasCache()", repo3.hasCache());
+
+            WebResourceResponse t = shell3.intercept("http://appassets.androidplatform.net/api/terms", "GET", null);
+            String tb = t == null ? "" : t.bodyText();
+            check("旧缓存 /api/terms 返回 200（不联网）", t != null && t.getStatusCode() == 200);
+            check("  合成了一个学期项 -> " + tb, tb.contains("旧学期") && tb.contains("legacy"));
+
+            WebResourceResponse w = shell3.intercept("http://appassets.androidplatform.net/api/week", "GET", null);
+            String wb = w == null ? "" : w.bodyText();
+            check("旧缓存 /api/week 返回 200（不联网）", w != null && w.getStatusCode() == 200);
+            check("  当前周来自旧缓存 -> " + wb, wb.contains("\"zc\":4"));
+
+            WebResourceResponse k = shell3.intercept(
+                "http://appassets.androidplatform.net/api/kb?term=20261&week=4", "GET", null);
+            String kb3 = k == null ? "" : k.bodyText();
+            check("旧缓存 /api/kb 返回 200（不联网）", k != null && k.getStatusCode() == 200);
+            check("  含旧课程 -> " + kb3.substring(0, Math.min(80, kb3.length())), kb3.contains("旧缓存课程"));
+            check("  标了 legacy:true", kb3.contains("\"legacy\":true"));
+            check("  带 updatedAt", kb3.contains("\"updatedAt\":1797500000000"));
+
+            // 旧缓存没有的周次返回 null（需要联网；这里直接查方法，避免测试真的联网）
+            check("旧缓存不支持的周次返回 null（不会伪装成成功）",
+                repo3.cachedKb("20261", 9) == null);
+
+            repo3.clearCache();
+        }
+
         System.out.println();
         if (failures == 0) System.out.println("全部通过：请求拦截链路可用");
         else {
