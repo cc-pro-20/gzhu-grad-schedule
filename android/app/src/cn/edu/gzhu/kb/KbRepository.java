@@ -320,27 +320,44 @@ public final class KbRepository {
         }
     }
 
+    /**
+     * 选出要用的学期代码。
+     *
+     * 默认不能取学期列表的第一个——学期交界时列表第一个可能是**下学期**
+     * （如 20262），学校还没给它排课，节次和课程都是空，页面就会显示空课表。
+     * 应该用学校"当前周"接口返回的当前学期（XNXQDM）。
+     */
+    private static String chooseTerm(List<Map<String, Object>> terms, String requested, String current) {
+        String req = requested == null ? "" : requested.trim();
+        if (!req.isEmpty() && containsTerm(terms, req)) return req;
+        if (current != null && !current.isEmpty()
+            && (terms.isEmpty() || containsTerm(terms, current))) {
+            return current;
+        }
+        return terms.isEmpty() ? "" : String.valueOf(terms.get(0).get("dm"));
+    }
+
+    private static boolean containsTerm(List<Map<String, Object>> terms, String dm) {
+        for (Map<String, Object> t : terms) {
+            if (dm.equals(String.valueOf(t.get("dm")))) return true;
+        }
+        return false;
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> buildKb(School school, String term, int week, boolean raw) throws Exception {
         List<Map<String, Object>> terms = school.terms();
         termsCache = terms;
 
-        String xnxqdm = term;
-        if (xnxqdm == null || xnxqdm.isEmpty()) {
-            xnxqdm = terms.isEmpty() ? "" : String.valueOf(terms.get(0).get("dm"));
-        } else {
-            boolean found = false;
-            for (Map<String, Object> t : terms) {
-                if (xnxqdm.equals(String.valueOf(t.get("dm")))) found = true;
-            }
-            if (!found && !terms.isEmpty()) xnxqdm = String.valueOf(terms.get(0).get("dm"));
-        }
+        Map<String, Object> wk = school.weeks();
+        String curTerm = wk.get("xnxqdm") == null ? "" : String.valueOf(wk.get("xnxqdm"));
+        String xnxqdm = chooseTerm(terms, term, curTerm);
+
         String termName = xnxqdm;
         for (Map<String, Object> t : terms) {
             if (xnxqdm.equals(String.valueOf(t.get("dm")))) termName = String.valueOf(t.get("mc"));
         }
 
-        Map<String, Object> wk = school.weeks();
         int curWeek = wk.get("zc") == null ? 1 : ((Number) wk.get("zc")).intValue();
         int useWeek = (week >= 1 && week <= 30) ? week : curWeek;
 
@@ -516,6 +533,9 @@ public final class KbRepository {
     public Map<String, Object> cachedTerms() {
         Map<String, Object> c = loadCache();
         if (c == null) return null;
+        // 缓存里没有任何可用课表（比如曾经误缓存了空的下学期）→ 视为无缓存，
+        // 让上层重新联网按"当前学期"拉一次
+        if (!isNewCache(c) && legacyData(c) == null) return null;
         Object terms = c.get("terms");
         Map<String, Object> out = new LinkedHashMap<>();
         if (terms instanceof List) {
@@ -592,22 +612,15 @@ public final class KbRepository {
         List<Map<String, Object>> terms = school.terms();
         termsCache = terms;
 
-        String xnxqdm = term;
-        if (xnxqdm == null || xnxqdm.isEmpty()) {
-            xnxqdm = terms.isEmpty() ? "" : String.valueOf(terms.get(0).get("dm"));
-        } else {
-            boolean found = false;
-            for (Map<String, Object> t : terms) {
-                if (xnxqdm.equals(String.valueOf(t.get("dm")))) found = true;
-            }
-            if (!found && !terms.isEmpty()) xnxqdm = String.valueOf(terms.get(0).get("dm"));
-        }
+        Map<String, Object> wk = school.weeks();
+        String curTerm = wk.get("xnxqdm") == null ? "" : String.valueOf(wk.get("xnxqdm"));
+        String xnxqdm = chooseTerm(terms, term, curTerm);
+
         String termName = xnxqdm;
         for (Map<String, Object> t : terms) {
             if (xnxqdm.equals(String.valueOf(t.get("dm")))) termName = String.valueOf(t.get("mc"));
         }
 
-        Map<String, Object> wk = school.weeks();
         int curWeek = wk.get("zc") == null ? 1 : ((Number) wk.get("zc")).intValue();
         List<Map<String, Object>> jieci = school.jieci(xnxqdm, school.userId());
         List<Map<String, Object>> courses = school.courses(xnxqdm);

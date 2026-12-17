@@ -44,8 +44,22 @@ public class DayProbe {
         school.login(user, pass);
 
         List<Map<String, Object>> terms = school.terms();
-        String term = String.valueOf(terms.get(0).get("dm"));
         Map<String, Object> wk = school.weeks();
+        // 默认用"当前学期"（weeks() 的 xnxqdm），不要取 terms[0]：
+        // 学期交界时 terms[0] 可能是还没排课的下学期，课程/节次都是空的
+        String curTerm = wk.get("xnxqdm") == null ? "" : String.valueOf(wk.get("xnxqdm"));
+        String term = "";
+        String termName = curTerm;
+        for (Map<String, Object> t : terms) {
+            if (curTerm.equals(String.valueOf(t.get("dm")))) {
+                term = curTerm;
+                termName = String.valueOf(t.get("mc"));
+            }
+        }
+        if (term.isEmpty() && !terms.isEmpty()) {
+            term = String.valueOf(terms.get(0).get("dm"));
+            termName = String.valueOf(terms.get(0).get("mc"));
+        }
         int curWeek = wk.get("zc") == null ? 1 : ((Number) wk.get("zc")).intValue();
 
         List<Map<String, Object>> jieci = school.jieci(term, school.userId());
@@ -59,7 +73,7 @@ public class DayProbe {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("ok", true);
             payload.put("xnxqdm", term);
-            payload.put("termName", String.valueOf(terms.get(0).get("mc")));
+            payload.put("termName", termName);
             payload.put("week", curWeek);
             payload.put("curWeek", curWeek);
             payload.put("totalWeeks", 30);

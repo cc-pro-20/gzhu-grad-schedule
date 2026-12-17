@@ -178,6 +178,7 @@ node run-des-test.js     # DES 与校方 des.js 逐位一致（11/11）
 node run-layout-test.js  # 小组件排版（纯计算）
 node run-shell-test.js   # 请求拦截链路（Android 桩件 + 真实业务代码）
 node run-live-check.js   # 真实账号联调（需 GZHU_USER / GZHU_PASS）
+node run-quick-cache.js  # 只登录一次的最小探针：默认学期/当前周/缓存
 node run-day-probe.js    # 某一天某几节的数据诊断（查"有课没显示"这类问题）
 node preview.js --probe  # headless 浏览器量真实像素，验布局与登录流程
 ```
@@ -330,6 +331,29 @@ node preview.js --probe  # headless 浏览器量真实像素，验布局与登�
   旧缓存只有那一周，切其他周次仍需联网。
 
 **排查提示**：不要看到根路径 302 就以为系统正常；要测**课表入口本身**的响应。
+（当天 18:19 左右系统自行恢复，课表入口重新 302，CAS 回跳正常——这类 502 是
+学校侧临时故障，过一阵再看。）
+
+### ⚠️ 学期交界：默认学期不能取 `terms[0]`（build30 修）
+
+2026-12-17 学校恢复后实测：`terms()` 列表**第一项是 `20262`（第二学期）**，
+而当前学期是 **`20261`（第一学期）**——`weeks().xnxqdm` 返回 `20261`，当前第 16 周。
+旧逻辑默认取 `terms[0]` → `20262` 还没排课，`jieci/courses` 都是空 →
+页面显示空课表（"能登录但没课表"）。
+
+修法：`KbRepository.chooseTerm(terms, requested, current)`：
+请求的 term（若在列表里）→ 否则 `weeks().xnxqdm`（当前学期）→ 最后才 `terms[0]`。
+`buildKb()` 与 `fetchCachePayload()` 都先调 `school.weeks()` 再选学期；
+`DayProbe` 也改成同样规则。`cachedTerms()` 在缓存里没有任何可用课表
+（`jieci` 空）时返回 null，让上层重新按当前学期拉一次
+（避免沿用之前误缓存的空学期）。
+
+验证：`node run-quick-cache.js`（只登录一次）应输出
+`默认学期=20261 … 节次=11 课程块=8`。
+
+**WAF 限流补充（2026-12-17）**：同一 IP 短时间内连续登录仍会被丢包挂起
+（约 60 秒内再次登录就会卡住）。`run-live-check.js` 会连续登录多次，容易被限流；
+做快速验证优先用只登录一次的 `run-quick-cache.js`。
 
 ---
 
