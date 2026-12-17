@@ -43,7 +43,14 @@ function loading(on) {
  * 两条路径对调用方返回同样的 {name, username}。
  */
 const LOGIN_POLL_MS = 400;
-const LOGIN_TIMEOUT_MS = 60000;
+/**
+ * 登录轮询的最长等待时间。
+ *
+ * 原来是 60 秒，但原生登录在校园网抖动/被限流时会经历两轮请求超时，
+ * 经常会超过 60 秒——于是页面提前报"登录超时"，其实原生那边还在重试。
+ * 放宽到 180 秒，与原生侧的等待上限一致。
+ */
+const LOGIN_TIMEOUT_MS = 180000;
 
 function doLogin(username, password, remember) {
   if (!isAndroid()) return api('/api/login', { body: { username, password, remember: !!remember } });
@@ -76,7 +83,7 @@ function pollLoginResult() {
         if (st.phase === 'failed') return reject(new Error(st.error || '登录失败'));
       }
       if (Date.now() - started > LOGIN_TIMEOUT_MS) {
-        return reject(new Error('登录超时，请重试'));
+        return reject(new Error('登录超时。学校系统可能较慢或限制了访问，请稍后再试'));
       }
       setTimeout(tick, LOGIN_POLL_MS);
     };

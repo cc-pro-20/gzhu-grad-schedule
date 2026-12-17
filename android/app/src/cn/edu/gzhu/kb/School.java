@@ -50,29 +50,59 @@ public final class School {
         }
     }
 
+    /** 学校安全设备限流/拦截时的统一提示（403 或 GIF 拦截页） */
+    public static final String MSG_BLOCKED =
+        "学校系统限制了访问（请求过于频繁），请稍后重试";
+
+    /** 判断响应是不是被前置安全设备拦截了（403 或一张 GIF） */
+    public static boolean isBlocked(Http.Resp r) {
+        if (r == null) return false;
+        if (r.status == 403 || r.status == 429) return true;
+        return r.body != null && r.body.startsWith("GIF8");
+    }
+
+    /** 把底层网络异常翻译成用户看得懂的话 */
+    private static String netMsg(Exception e) {
+        String m = e == null || e.getMessage() == null ? "" : e.getMessage();
+        if (e instanceof java.net.SocketTimeoutException
+            || m.toLowerCase().contains("timed out")) {
+            return "连接学校系统超时，请检查网络或稍后重试";
+        }
+        if (m.contains("Unexpected end of file") || m.contains("Connection reset")
+            || m.contains("EOF")) {
+            return "学校系统中断了连接（可能限制访问），请稍后重试";
+        }
+        return "连接学校系统失败：" + (m.isEmpty() ? "网络异常" : m);
+    }
+
     /** CAS 账密登录，成功后 jar 内已有 GS_SESSIONID */
     public void login(String un, String pd) throws Exception {
         String svc = Http.enc(APP_HOST + RAW_TARGET);
         String loginUrl = CAS_HOST + "/cas/login?service=" + svc;
 
-        // 校园系统偶发返回不含 lt 的页面（限速/抖动），这里自行重试几次
+        // 获取登录票据。只重试一次：重试过多会被前置安全设备当成爬虫限流，
+        // 反而让"下一次打开就能好"变成"越试越被拦"。
         String lt = null;
         String execution = null;
         Exception lastErr = null;
-        for (int attempt = 1; attempt <= 3; attempt++) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                Http.Resp page = Http.getRetry(loginUrl, jar, html());
+                Http.Resp page = Http.get(loginUrl, jar, browserNav(null, false));
+                if (isBlocked(page)) throw new Fail(MSG_BLOCKED, false);
                 lt = first(page.body, "name=\"lt\"\\s+value=\"([^\"]+)\"");
                 execution = first(page.body, "name=\"execution\"\\s+value=\"([^\"]+)\"");
                 if (lt != null) break;
                 lastErr = new Fail("认证服务未返回登录票据", false);
+            } catch (Fail e) {
+                throw e;
             } catch (Exception e) {
                 lastErr = e;
             }
-            if (attempt < 3) Thread.sleep(1500L * attempt);
+            if (attempt < 2) Thread.sleep(1500L);
         }
         if (lt == null) {
-            throw lastErr != null ? lastErr : new Fail("无法获取 CAS 登录票据，认证服务可能已改版", false);
+            if (lastErr instanceof Fail) throw lastErr;
+            throw new Fail(netMsg(lastErr instanceof Exception ? (Exception) lastErr : null), false);
         }
         if (execution == null) execution = "e1s1";
 
@@ -86,11 +116,31 @@ public final class School {
         form.put("pl", String.valueOf(pd.length()));
         form.put("rsa", Des.strEnc(un + pd + lt, "1", "2", "3"));
 
-        Http.Resp posted = Http.postRetry(loginUrl, Http.form(form), jar, html());
+        // 提交登录。同样只重试一次网络异常（超时/连接被断开）。
+        Http.Resp posted = null;
+        lastErr = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                posted = Http.post(loginUrl, Http.form(form), jar, browserNav(loginUrl, true));
+                break;
+            } catch (Exception e) {
+                lastErr = e;
+                if (attempt < 2) Thread.sleep(1500L);
+            }
+        }
+        if (posted == null) {
+            throw new Fail(netMsg(lastErr instanceof Exception ? (Exception) lastErr : null), false);
+        }
+        if (isBlocked(posted)) throw new Fail(MSG_BLOCKED, false);
         String loc = posted.header("location");
         if (loc == null) {
-            String err = first(posted.body, "id=\"errmsg\"[^>]*>([^<]+)<");
-            throw new Fail(err != null ? err.trim() : "账号或密码错误", true);
+            String err = first(posted.body, "id=\"errmsg\"[^>]*>\\s*([^<]+?)\\s*<");
+            if (err != null) {
+                // 需要验证码之类的提示不算"密码错"，别让上层误以为凭据失效
+                boolean credWrong = !err.contains("验证码") && !err.contains("频繁");
+                throw new Fail(err.trim(), credWrong);
+            }
+            throw new Fail("登录未完成：学校系统返回异常(HTTP " + posted.status + ")，请稍后重试", false);
         }
 
         // 跟随 ticket 换取业务会话。
@@ -112,7 +162,7 @@ public final class School {
             break;
         }
         warmed = false; // 交给 ensureWarm() 在首次业务调用前再取一次首页
-        if (!jar.has("GS_SESSIONID")) throw new Fail("登录未建立业务会话，请稍后重试", true);
+        if (!jar.has("GS_SESSIONID")) throw new Fail("登录未建立业务会话，请稍后重试", false);
 
         String body = last == null ? "" : last.body;
         userName = orEmpty(first(body, "USERNAME='([^']*)'"));
@@ -124,6 +174,27 @@ public final class School {
     private static Map<String, String> html() {
         Map<String, String> h = new LinkedHashMap<>();
         h.put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+        return h;
+    }
+
+    /**
+     * 模拟浏览器发起的页面/表单请求头。
+     *
+     * 学校的前置安全设备会检查请求像不像浏览器：只带 Accept 的裸请求
+     * 开始被它拦截（403 GIF 或直接断开连接）。补上浏览器必发的
+     * Sec-Fetch-* 头，以及表单提交时的 Referer/Origin。
+     */
+    private static Map<String, String> browserNav(String referer, boolean isPost) {
+        Map<String, String> h = html();
+        h.put("Sec-Fetch-Dest", "document");
+        h.put("Sec-Fetch-Mode", "navigate");
+        h.put("Sec-Fetch-Site", isPost ? "same-origin" : "none");
+        h.put("Sec-Fetch-User", "?1");
+        h.put("Upgrade-Insecure-Requests", "1");
+        if (referer != null) {
+            h.put("Referer", referer);
+            if (isPost) h.put("Origin", CAS_HOST);
+        }
         return h;
     }
 
@@ -164,6 +235,7 @@ public final class School {
         ensureWarm();
         String url = APP_HOST + APP + "/modules/wdkb/" + name + ".do";
         Http.Resp r = Http.postRetry(url, Http.form(params), jar, apiHeaders());
+        if (isBlocked(r)) throw new Fail(MSG_BLOCKED, false);
         if (r.status == 401) throw new Fail("登录状态已失效，请重新登录", true);
         Map<String, Object> j = Json.parseObject(r.body);
         if (j == null) throw new Fail("接口 " + name + " 返回异常(" + r.status + ")", false);
@@ -204,6 +276,8 @@ public final class School {
         ensureWarm();
         String url = APP_HOST + APP + "/modules/wdkb/getXnxqdyzc.do";
         Http.Resp r = Http.postRetry(url, "", jar, apiHeaders());
+        if (isBlocked(r)) throw new Fail(MSG_BLOCKED, false);
+        if (r.status == 401) throw new Fail("登录状态已失效，请重新登录", true);
         Map<String, Object> out = new LinkedHashMap<>();
         List<Object> days = new ArrayList<>();
         Integer zc = null;

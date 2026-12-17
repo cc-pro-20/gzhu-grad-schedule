@@ -42,6 +42,33 @@ public final class KbRepository {
     /** 最近一次登录/会话恢复失败的原因，空串表示正常（供 /api/saved 上报） */
     private volatile String lastAuthError = "";
 
+    /**
+     * 被学校安全设备限流后的冷却截止时间（毫秒时间戳；0 表示未在冷却）。
+     *
+     * 2026-12 学校 WAF 开始对高频/非浏览器请求限流：先返回 403 GIF，再直接断连，
+     * 并且**继续请求会续期封锁**。所以一旦识别出"被限制"，App 必须主动停手，
+     * 不能继续自动登录/重试/刷新小组件，否则越试越久。
+     */
+    private volatile long blockedUntilMs = 0;
+    private static final long BLOCK_COOLDOWN_MS = 60_000L;
+
+    private boolean coolingDown() {
+        return System.currentTimeMillis() < blockedUntilMs;
+    }
+
+    private String cooldownMsg() {
+        long sec = Math.max(1, (blockedUntilMs - System.currentTimeMillis()) / 1000);
+        return "刚被学校系统限流，请 " + sec + " 秒后再试";
+    }
+
+    /** 判断一条错误信息是不是"被学校限制了访问"，是则进入冷却 */
+    private void noteBlocked(String msg) {
+        if (msg != null && (msg.contains("限制") || msg.contains("频繁"))) {
+            blockedUntilMs = System.currentTimeMillis() + BLOCK_COOLDOWN_MS;
+            Diag.d("进入登录冷却（" + (BLOCK_COOLDOWN_MS / 1000) + " 秒）: " + msg);
+        }
+    }
+
     public KbRepository(Context ctx, CredentialStore cred, KbStore cookies) {
         this.ctx = ctx == null ? null : ctx.getApplicationContext();
         this.cred = cred;
@@ -155,6 +182,10 @@ public final class KbRepository {
             Log.i(TAG, "已有登录进行中，忽略重复请求");
             return;
         }
+        if (coolingDown()) {
+            loginState.fail(cooldownMsg());
+            return;
+        }
         loginState.start(user);
         Thread t = new Thread(() -> {
             try {
@@ -163,12 +194,14 @@ public final class KbRepository {
                 Map<String, Object> r = login(user, pass);
                 onLoginSuccess();
                 lastAuthError = "";
+                blockedUntilMs = 0;
                 loginState.done(String.valueOf(r.get("name")));
                 Log.i(TAG, "登录成功: " + user + (remember && !saved
                     ? "（但密码未存住: " + cred.lastError() + "）" : ""));
             } catch (Exception e) {
                 String m = e.getMessage();
                 lastAuthError = m == null || m.isEmpty() ? "登录失败，请检查网络" : m;
+                noteBlocked(lastAuthError);
                 loginState.fail(lastAuthError);
                 Log.w(TAG, "登录失败: " + lastAuthError);
             }
@@ -207,9 +240,11 @@ public final class KbRepository {
             String why = cred.lastError();
             throw new School.Fail("尚未保存账号密码，请先登录" + (why.isEmpty() ? "" : "（" + why + "）"), true);
         }
+        if (coolingDown()) throw new School.Fail(cooldownMsg(), false);
         School s = new School();
         s.login(un, pd);
         session = s;
+        blockedUntilMs = 0;
         return s;
     }
 
@@ -233,12 +268,14 @@ public final class KbRepository {
                 + (why.isEmpty() ? "" : "（" + why + "）");
             throw cause;
         }
+        if (coolingDown()) throw new School.Fail(cooldownMsg(), false);
         Diag.d("会话已失效，用保存的凭据自动重登");
         session = null;
         cookies.clear();
         School s = new School();
         s.login(un, pd);
         session = s;
+        blockedUntilMs = 0;
         lastAuthError = "";
         return s;
     }
@@ -251,7 +288,7 @@ public final class KbRepository {
         try {
             termsCache = school.terms();
         } catch (School.Fail e) {
-            if (!e.authFailed) throw e;
+            if (!e.authFailed) { noteBlocked(e.getMessage()); throw e; }
             termsCache = relogin(e).terms();
         }
         return termsCache;
@@ -262,7 +299,7 @@ public final class KbRepository {
         try {
             return school.weeks();
         } catch (School.Fail e) {
-            if (!e.authFailed) throw e;
+            if (!e.authFailed) { noteBlocked(e.getMessage()); throw e; }
             return relogin(e).weeks();
         }
     }
@@ -276,7 +313,7 @@ public final class KbRepository {
         try {
             return buildKb(school, term, week, raw);
         } catch (School.Fail e) {
-            if (!e.authFailed) throw e;
+            if (!e.authFailed) { noteBlocked(e.getMessage()); throw e; }
             // 整个构建重来一遍，而不是只重试那一个请求：
             // 会话换掉后，前面已经取到的数据（学期/节次）也不该再信任。
             return buildKb(relogin(e), term, week, raw);

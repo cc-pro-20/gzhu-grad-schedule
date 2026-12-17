@@ -265,3 +265,41 @@ node preview.js --probe  # headless 浏览器量真实像素，验布局与登�
   后续业务接口全部 403，见 README 第 3 节。
 - 加密用校方 `des.js` 的 `strEnc`（硬编码密钥 `'1','2','3'`），
   Java 移植在 `Des.java`，已用 11 组向量校验一致。
+
+### ⚠️ 2026-12 发现：学校 WAF 对自动化客户端限流更严了
+
+排查"App 登录一直转圈、最后提示登录超时"时观察到的现象（实测）：
+
+| 现象 | 说明 |
+| --- | --- |
+| 少量访问正常 | 首次 `GET /cas/login?service=...` 200，能拿到 `lt` |
+| 连续请求后变 403 | 响应体是一张 **GIF**（约 6.7~7.1 KB，开头 `GIF89a`） |
+| 继续访问则直接断连 | curl 返回 000，Java 抛 `SocketException: Unexpected end of file from server` |
+| 只拦 `/cas/login` | 同 IP 下 `yjsyxt.gzhu.edu.cn` 的 302 仍正常；CAS 不带 `service` 的首页也会被断 |
+| 真实浏览器能过 | headless Chrome 能拿到登录页（有 `lt` 与表单） |
+| `?service=` 指向 yjsyxt 才会被 403 | 指向 example.com / www.gzhu.edu.cn 时 CAS 正常返回"未认证授权"页 |
+| 账号密码与加密没变 | 在线 `des.js` 与仓库里那份逐字节一致；`login12-new.js` 仅两行显示差异 |
+
+**结论**：不是 App 的登录算法失效，是学校安全设备对"非浏览器/高频"请求的
+限流（表现为 403 GIF 或直接断连），被我们自己的重试放大。
+
+**App 侧已做的应对（build25 起）**：
+
+- `School.isBlocked(Resp)`：403 / 429 / body 以 `GIF8` 开头一律判为被拦截，
+  抛出 `School.MSG_BLOCKED = "学校系统限制了访问（请求过于频繁），请稍后重试"`，
+  **authFailed=false**（不当作凭据错误，不会触发清密码/误报"账号或密码错误"）。
+- `School.login()` 里 GET 登录页/POST 表单都只重试一次（原来是 3×3 嵌套重试），
+  并在 POST 缺 `Location` 时区分 errmsg / 被拦 / 其他异常。
+- 登录请求补上 `Sec-Fetch-*`、`Referer`、`Origin`（`School.browserNav()`），
+  让客户端更像浏览器。
+- `app.js` 的 `LOGIN_TIMEOUT_MS` 60s → **180s**；超时文案改为
+  "登录超时。学校系统可能较慢或限制了访问，请稍后再试"。
+- `MainActivity.autoLoginThenLoad()`：遇到"限制/频繁"不重试（越试越被拦）。
+
+**排查方法**：`test/CasTrace.java`（分步、不重试、打印状态码/长度/耗时）。
+注意被限流后要等 IP 冷却（实测几分钟起，具体时长没测准），**不要连续探测**，
+否则会一直续期封锁。
+
+**用户侧表现**：以前 WAF 的 403 GIF 被旧代码当成"账号或密码错误"（因为拿不到
+`Location`、也没匹配到 `errmsg`）；现在会看到上面那句明确提示。
+

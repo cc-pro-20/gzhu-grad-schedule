@@ -127,13 +127,16 @@ public class MainActivity extends Activity {
                 note = "启动恢复登录成功（" + (System.currentTimeMillis() - t0) + "ms）";
                 displayName = repo.userName();
             } catch (Exception e) {
-                // 学校服务器偶发超时是常态，值得再试一次；但凭据本身错了就不必重试
-                if (isCredentialError(e)) {
-                    note = "保存的凭据已失效，需要手动登录：" + msg(e);
+                // 凭据错了重试没意义；被学校安全设备限流时更不能重试——越试越被拦。
+                // 只有真正的网络抖动才值得再试一次。
+                String why = msg(e);
+                boolean blocked = why.contains("限制") || why.contains("频繁");
+                if (isCredentialError(e) || blocked) {
+                    note = (blocked ? "" : "保存的凭据已失效，需要手动登录：") + why;
                     repo.noteAuthError(note);
                 } else {
                     try {
-                        Thread.sleep(900);
+                        Thread.sleep(1500);
                         repo.terms();
                         note = "重试后恢复登录成功";
                         displayName = repo.userName();
