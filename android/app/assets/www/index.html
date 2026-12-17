@@ -55,7 +55,10 @@
       <b id="user-name">同学</b>
       <small id="term-label">—</small>
     </div>
-    <button id="logout" class="ghost">退出</button>
+    <div class="top-actions">
+      <button id="refresh-btn" class="ghost" title="从学校系统重新获取课表">更新</button>
+      <button id="logout" class="ghost">退出</button>
+    </div>
   </header>
 
   <div class="controls">
@@ -67,6 +70,7 @@
     </div>
   </div>
   <div id="week-dates" class="week-dates"></div>
+  <div id="updated-at" class="updated-at"></div>
 
   <div id="timetable" class="timetable"></div>
 
@@ -79,7 +83,7 @@
   <div class="app-footer">
     <a class="repo-link" href="https://github.com/cc-pro-20/gzhu-grad-schedule"
        target="_blank" rel="noopener">github.com/cc-pro-20/gzhu-grad-schedule</a>
-    <p class="build-id">开发预览（未打包）</p>
+    <p class="build-id">构建 1.1.28（build28）</p>
   </div>
 
   <div id="detail" class="sheet hidden">

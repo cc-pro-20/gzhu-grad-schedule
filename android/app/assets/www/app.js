@@ -2,7 +2,7 @@
 'use strict';
 
 const $ = (s) => document.querySelector(s);
-const state = { terms: [], term: null, week: null, curWeek: null, total: 30, data: null };
+const state = { terms: [], term: null, week: null, curWeek: null, total: 30, data: null, updatedAt: 0 };
 
 /* ---------------- 通用请求 ---------------- */
 async function api(pathname, opts = {}) {
@@ -299,13 +299,25 @@ $('#logout').addEventListener('click', async () => {
 });
 
 /* ---------------- 初始化 ---------------- */
+/**
+ * 进入课表页。
+ *
+ * 安卓版：/api/terms、/api/week、/api/kb 都是**缓存优先**——本地有缓存就不联网，
+ * 直接显示上次拉到的课表；只有点顶栏「更新」才联网（见 refresh-kb 按钮）。
+ * 网页版：服务端每次照常取最新数据。
+ */
 async function boot() {
   loading(true);
   try {
     const t = await api('/api/terms');
     state.terms = t.terms || [];
     renderTerms();
-    if (state.terms.length) state.term = state.terms[0].dm;
+    // 保留用户已选学期；否则用缓存里记录的当前学期，最后才回退到第一个
+    const has = (dm) => dm && state.terms.some((x) => x.dm === dm);
+    if (!has(state.term)) {
+      if (has(t.currentTerm)) state.term = t.currentTerm;
+      else state.term = state.terms.length ? state.terms[0].dm : null;
+    }
     await loadWeek();
     await loadKb(state.week);
   } catch (err) {
@@ -314,6 +326,49 @@ async function boot() {
   } finally {
     loading(false);
   }
+}
+
+/* ---------------- 手动更新 ---------------- */
+$('#refresh-btn').addEventListener('click', async () => {
+  const btn = $('#refresh-btn');
+  if (btn.disabled) return;
+  if (!isAndroid()) {
+    // 网页版没有本地缓存，重跑一遍 boot 就是取最新
+    await boot();
+    return toast('已重新加载');
+  }
+  btn.disabled = true;
+  btn.textContent = '更新中…';
+  loading(true);
+  try {
+    // 让原生侧联网重新拉取 学期/当前周/节次/原始课程 并写缓存
+    const q = new URLSearchParams({ term: state.term || '' });
+    await api('/api/refresh?' + q.toString(), { body: {} });
+    await boot();          // 此时三个接口都从新缓存里读，不会再联网
+    toast('课表已更新');
+  } catch (err) {
+    if (err.status === 401) {
+      showLogin();
+      await loadSaved();
+      return;
+    }
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '更新';
+    loading(false);
+  }
+});
+
+/** 顶栏下面显示"数据更新于 …" */
+function renderUpdatedAt() {
+  const el = $('#updated-at');
+  if (!el) return;
+  if (!state.updatedAt) { el.textContent = ''; return; }
+  const d = new Date(state.updatedAt);
+  const p = (n) => String(n).padStart(2, '0');
+  const when = `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  el.textContent = (state.data && state.data.cached ? '本地缓存 · ' : '') + '更新于 ' + when;
 }
 
 function renderTerms() {
@@ -349,9 +404,11 @@ async function loadKb(week) {
     state.week = d.week;
     state.curWeek = d.curWeek;
     state.total = d.totalWeeks || 30;
+    state.updatedAt = d.updatedAt || state.updatedAt || Date.now();
     $('#term-label').textContent = d.termName || '';
     renderWeekLabel();
     renderDates();
+    renderUpdatedAt();
     renderGrid();
   } catch (err) {
     // 会话彻底不可用时会走到这里。原生侧已经尝试过"用保存的凭据自动重登"，

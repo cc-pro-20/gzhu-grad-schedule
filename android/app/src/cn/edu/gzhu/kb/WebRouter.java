@@ -165,6 +165,7 @@ public final class WebRouter {
         l.add("/api/terms");
         l.add("/api/week");
         l.add("/api/kb");
+        l.add("/api/refresh");
         return l;
     }
 }

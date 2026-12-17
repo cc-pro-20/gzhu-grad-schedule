@@ -303,3 +303,60 @@ node preview.js --probe  # headless 浏览器量真实像素，验布局与登�
 **用户侧表现**：以前 WAF 的 403 GIF 被旧代码当成"账号或密码错误"（因为拿不到
 `Location`、也没匹配到 `errmsg`）；现在会看到上面那句明确提示。
 
+---
+
+## 课表本地缓存（手动更新，2026-12 / build27 起）
+
+用户要求：课表拉下来后保存在本地，**只有手动点「更新」才联网**，不要每次打开都请求。
+
+**缓存文件 `kb.dat`（`KbRepository` 负责读写）**
+
+- 存的是**原始数据**：`term / termName / terms / curWeek / days / jieci / courses`
+  以及 `ts`（拉取时间）。
+- **不要**改回存"某一周的成品网格"——那样切周就必须联网。
+  有了 `courses + jieci`，任意周次都能本地 `KbModel.build(courses, jieci, week)` 算出来。
+- 旧格式（只有 `data` 字段）会被 `hasCache()` 判为无缓存，升级后首次打开会联网重建一次。
+- `cachedKb(term, week)` 返回的字段和 `/api/kb` 完全一致，另加 `cached:true`、`updatedAt`。
+- 缓存学期和请求的 `term` 不一致时 `cachedKb` 返回 null → 走联网（切学期场景）。
+
+**接口行为（`WebShell`）**
+
+| 接口 | 行为 |
+| --- | --- |
+| `/api/terms` | 缓存优先；没有缓存才 `refreshCache(null)` 联网建缓存 |
+| `/api/week` | 缓存优先；没有缓存才 `repo.weeks()` |
+| `/api/kb` | 缓存优先，本地现算任意周；没有缓存或换了学期才联网 |
+| `/api/refresh` | **手动更新入口**：`repo.refreshCache(term)`，重拉 学期/当前周/节次/课程 并写缓存 |
+| `/api/kb?raw=1` | 诊断用，仍直接联网 |
+
+`KbRepository.refreshCache(term)` 是唯一为课表联网的方法；`require()/relogin()`
+里的登录会话恢复只在它需要时触发。
+
+**启动链路**
+
+- `MainActivity.onCreate`：`repo.hasCache()` 为真 → 直接 `loadPage()`，
+  **跳过** `autoLoginThenLoad()`（不联网、不自动登录）。
+- 没有缓存（首次/升级后/退出登录后）才走原来的自动登录 + 首次拉取。
+- 页面 `boot()` 依次调 `/api/terms`、`/api/week`、`/api/kb`，三者都缓存优先，
+  所以打开 App 时没有网络请求。
+
+**小组件**
+
+- 系统定时（`ACTION_REFRESH`）和打开 App 触发的 `updateAll()` **只重绘缓存，不联网**。
+- 只有用户点小组件上的「刷新」按钮（`ACTION_FORCE_REFRESH`）才 `refreshCache`。
+
+**前端**
+
+- 顶栏新增 `#refresh-btn`（「更新」）→ 安卓调 `/api/refresh` 后重新 `boot()`；
+  网页版没有缓存，重跑 `boot()` 拉最新。
+- 日期栏下面 `#updated-at` 显示「本地缓存 · 更新于 MM-DD HH:mm」。
+- `boot()` 优先沿用用户已选学期，否则用 `/api/terms` 返回的 `currentTerm`，
+  避免和缓存学期不一致而触发一次多余联网。
+
+**回归**
+
+- `WebShellTest` 第 13 组：预置假缓存 + 假会话，`/api/terms`、`/api/week`、
+  `/api/kb?week=3/4` 必须本地返回（真去联网会被假 cookie 打回），并检查更新按钮存在。
+- `LiveLoginCheck` 第 6 组：`refreshCache` 后 `cachedKb` 能算当前周和第 1/2 周
+  （需真实账号与学校可达）。
+

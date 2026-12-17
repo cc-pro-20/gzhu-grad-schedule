@@ -217,11 +217,20 @@ public final class WebShell {
                 return error(401, "未登录");
             }
             if ("/api/terms".equals(path)) {
+                // 缓存优先：有缓存就不联网（用户要求"不需要每次打开都请求"）
+                Map<String, Object> cached = repo.cachedTerms();
+                if (cached != null) return json(200, cached);
+                // 首次没有缓存：联网拉一次并建缓存
+                repo.refreshCache(null);
+                cached = repo.cachedTerms();
+                if (cached != null) return json(200, cached);
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("terms", repo.terms());
                 return json(200, out);
             }
             if ("/api/week".equals(path)) {
+                Map<String, Object> cached = repo.cachedWeeks();
+                if (cached != null) return json(200, cached);
                 return json(200, repo.weeks());
             }
             if ("/api/kb".equals(path)) {
@@ -231,9 +240,28 @@ public final class WebShell {
                     week = Integer.parseInt(qs.getOrDefault("week", "0"));
                 } catch (Exception ignored) {
                 }
-                Map<String, Object> out = repo.kb(term, week, "1".equals(qs.get("raw")));
-                // 顺手缓存，供桌面小组件复用
-                repo.saveCache(out);
+                boolean raw = "1".equals(qs.get("raw"));
+                if (raw) {
+                    // 原始数据接口（诊断用）：直接走网络
+                    return json(200, repo.kb(term, week, true));
+                }
+                // 缓存优先：任意周次都用本地缓存的原始数据现算，切周不联网
+                Map<String, Object> out = repo.cachedKb(term, week);
+                if (out == null) {
+                    // 没有缓存、或切换了另一个学期 → 联网拉一次并写缓存
+                    repo.refreshCache(term);
+                    out = repo.cachedKb(term, week);
+                }
+                if (out == null) out = repo.kb(term, week, false);
+                return json(200, out);
+            }
+            if ("/api/refresh".equals(path)) {
+                // 用户手动点「更新」：联网刷新并写缓存。
+                // 这是平时唯一会为课表联网的入口。
+                String term = qs.get("term");
+                repo.refreshCache(term);
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("updatedAt", System.currentTimeMillis());
                 return json(200, out);
             }
             return error(404, "未知接口");

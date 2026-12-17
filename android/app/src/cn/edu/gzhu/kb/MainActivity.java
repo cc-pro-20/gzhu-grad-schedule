@@ -85,14 +85,22 @@ public class MainActivity extends Activity {
         shell = new WebShell(this, repo);
         buildUi();
 
-        // 打开 App 时顺手刷新桌面小组件并重排定时刷新
+        // 打开 App 时重排小组件定时刷新（只重绘缓存，不联网）
         WidgetScheduler.schedule(this);
         KbWidgetProvider.updateAll(this);
 
         if (savedInstanceState == null) {
-            // 有保存的会话/密码就先恢复登录态，再装载页面：
-            // 页面启动时会查 /api/state，此时必须已经是"已登录"，否则会闪一下登录页
-            autoLoginThenLoad();
+            // 本地已有课表缓存：直接进页面，**完全不联网**。
+            // 用户要求：想更新时手动点「更新」才请求，不要每次打开都请求。
+            if (repo.hasCache()) {
+                Diag.d("本地已有课表缓存，直接打开（不联网）");
+                loadPage();
+            } else {
+                // 没有缓存（首次使用/刚清过）：恢复登录态后由页面首次拉取并建缓存。
+                // 有保存的会话/密码就先恢复登录态，再装载页面：
+                // 页面启动时会查 /api/state，此时必须已经是"已登录"，否则会闪一下登录页
+                autoLoginThenLoad();
+            }
         } else {
             web.restoreState(savedInstanceState);
             bar.setVisibility(View.GONE);

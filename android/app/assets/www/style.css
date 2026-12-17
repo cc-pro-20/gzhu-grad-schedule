@@ -91,6 +91,13 @@ html.js #login, html.js #app { display: none !important; }
   background: rgba(255,255,255,.16); color: #fff; border: 0;
   padding: 6px 12px; border-radius: 8px; font-size: 12.5px;
 }
+.ghost[disabled] { opacity: .55; }
+.top-actions { display: flex; gap: 8px; align-items: center; flex: none; }
+/* 更新时间：显示在日期栏下面（缓存是何时更新的） */
+.updated-at {
+  background: var(--green); color: rgba(255,255,255,.72);
+  font-size: 10.5px; padding: 0 12px 8px; text-align: right; min-height: 0;
+}
 .ghost.wide { width: 100%; background: #eef0f2; color: var(--text); padding: 10px; margin-top: 14px; }
 
 .controls { display: flex; gap: 8px; padding: 10px 12px 6px; align-items: center; background: var(--green); }

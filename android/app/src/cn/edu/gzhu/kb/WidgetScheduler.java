@@ -13,9 +13,11 @@ import java.util.Calendar;
  *
  * 不用 appwidget-provider 的 updatePeriodMillis：系统最短只允许 30 分钟，
  * 而且不保证准时。这里用 AlarmManager 自己排：
- *   - 每天 06:30 一次（覆盖"今天上什么课"的变化）
- *   - 之后每 3 小时一次（兜底，防止缓存跨天）
- * 另外 App 每次打开也会顺手刷新一次，所以实际几乎感觉不到延迟。
+ *   - 每天 06:30 一次
+ *   - 之后每 3 小时一次
+ *
+ * 定时触发的 ACTION_REFRESH **只重绘本地缓存，不联网**（缓存优先、手动更新）。
+ * 真正联网更新只发生在用户点小组件上的「刷新」按钮（ACTION_FORCE_REFRESH）。
  */
 public final class WidgetScheduler {
 

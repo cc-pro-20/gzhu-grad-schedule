@@ -324,6 +324,84 @@ public class WebShellTest {
                 js.contains("s.credError") && js.contains("s.lastAuthError"));
         }
 
+        System.out.println("\n=== 13) 本地缓存：有缓存就不联网 ===");
+        {
+            // 构造一个"有会话、有缓存"的仓库。会话 cookie 是假的——
+            // 只要接口还去联网就会被 401/异常打回，反之能正常返回就证明走了本地。
+            cn.edu.gzhu.kb.MemoryStores.Creds creds = new cn.edu.gzhu.kb.MemoryStores.Creds();
+            creds.save("2000000000", "x");
+            cn.edu.gzhu.kb.MemoryStores.Cookies ck = new cn.edu.gzhu.kb.MemoryStores.Cookies();
+            java.util.Map<String, String> ckMap = new java.util.LinkedHashMap<>();
+            ckMap.put("GS_SESSIONID", "fake-session-for-cache-test");
+            ck.save(ckMap);
+            KbRepository repo2 = new KbRepository(ctx, creds, ck);
+            WebShell shell2 = new WebShell(ctx, repo2);
+
+            java.util.List<Object> jieci = new java.util.ArrayList<>();
+            jieci.add(cn.edu.gzhu.kb.Json.m("dm", "1", "kssj", "08:30", "jssj", "09:15"));
+            jieci.add(cn.edu.gzhu.kb.Json.m("dm", "2", "kssj", "09:20", "jssj", "10:05"));
+            java.util.Map<String, Object> course = cn.edu.gzhu.kb.Json.m(
+                "kcmc", "测试课程", "kcdm", "K1", "jasmc", "A101", "jsxm", "老师",
+                "xq", 1, "ksjcdm", "1", "jsjcdm", "2",
+                "zcbh", "111111111111111111111111111111", "zcmc", "1-16周",
+                "kssj", "08:30", "jssj", "10:05", "bjmc", "班", "kclb", "必修");
+            java.util.List<Object> terms = new java.util.ArrayList<>();
+            terms.add(cn.edu.gzhu.kb.Json.m("dm", "20261", "mc", "测试学期"));
+            terms.add(cn.edu.gzhu.kb.Json.m("dm", "20252", "mc", "上学期"));
+            java.util.List<Object> days = new java.util.ArrayList<>();
+            days.add(cn.edu.gzhu.kb.Json.m("xq", 1, "rq", "10.19", "jt", false));
+            java.util.List<Object> courses = new java.util.ArrayList<>();
+            courses.add(course);
+            java.util.Map<String, Object> cache = cn.edu.gzhu.kb.Json.m(
+                "ts", System.currentTimeMillis(),
+                "term", "20261", "termName", "测试学期",
+                "terms", terms,
+                "curWeek", 4,
+                "days", days,
+                "jieci", jieci,
+                "courses", courses);
+            Files.write(new File(tmp, "kb.dat").toPath(),
+                cn.edu.gzhu.kb.Json.write(cache).getBytes(StandardCharsets.UTF_8));
+
+            check("repo.hasCache() 认出新版缓存", repo2.hasCache());
+
+            WebResourceResponse t = shell2.intercept("http://appassets.androidplatform.net/api/terms", "GET", null);
+            String tb = t == null ? "" : t.bodyText();
+            check("GET /api/terms 返回 200（不联网）", t != null && t.getStatusCode() == 200);
+            check("  terms 来自缓存 -> " + tb, tb.contains("测试学期"));
+            check("  带 currentTerm 指向缓存学期", tb.contains("\"currentTerm\":\"20261\""));
+
+            WebResourceResponse w = shell2.intercept("http://appassets.androidplatform.net/api/week", "GET", null);
+            String wb = w == null ? "" : w.bodyText();
+            check("GET /api/week 返回 200（不联网）", w != null && w.getStatusCode() == 200);
+            check("  当前周来自缓存 -> " + wb, wb.contains("\"zc\":4"));
+
+            WebResourceResponse k3 = shell2.intercept(
+                "http://appassets.androidplatform.net/api/kb?term=20261&week=3", "GET", null);
+            String k3b = k3 == null ? "" : k3.bodyText();
+            check("GET /api/kb?week=3 返回 200（不联网，本地现算）", k3 != null && k3.getStatusCode() == 200);
+            check("  周次=3 -> " + k3b.substring(0, Math.min(80, k3b.length())), k3b.contains("\"week\":3"));
+            check("  含课程块 测试课程", k3b.contains("测试课程"));
+            check("  标了 cached:true", k3b.contains("\"cached\":true"));
+            check("  带 updatedAt", k3b.contains("\"updatedAt\":"));
+
+            WebResourceResponse k4 = shell2.intercept(
+                "http://appassets.androidplatform.net/api/kb?term=20261&week=4", "GET", null);
+            String k4b = k4 == null ? "" : k4.bodyText();
+            check("同一缓存可算第 4 周（切周不联网）", k4b.contains("\"week\":4") && k4b.contains("测试课程"));
+
+            // 前端要提供手动更新入口
+            String html = new String(Files.readAllBytes(Paths.get(assetsWww.getPath(), "index.html")),
+                    StandardCharsets.UTF_8);
+            String js = new String(Files.readAllBytes(Paths.get(assetsWww.getPath(), "app.js")),
+                    StandardCharsets.UTF_8);
+            check("页面有更新按钮 #refresh-btn", html.contains("id=\"refresh-btn\""));
+            check("更新按钮调用 /api/refresh", js.contains("'/api/refresh"));
+            check("显示上次更新时间", html.contains("id=\"updated-at\"") && js.contains("function renderUpdatedAt("));
+            // 清理，避免影响后续用例
+            repo2.clearCache();
+        }
+
         System.out.println();
         if (failures == 0) System.out.println("全部通过：请求拦截链路可用");
         else {

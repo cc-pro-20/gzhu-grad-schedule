@@ -376,9 +376,26 @@ public final class KbRepository {
         return out;
     }
 
-    // ------------------------------------------------------------ 缓存
+    // ------------------------------------------------------------ 缓存（本地离线）
+
+    /**
+     * 本地缓存文件 kb.dat 的结构：
+     *
+     *   ts                 拉取时间（毫秒）
+     *   term / termName    当前学期的代码与名称
+     *   terms              全部学期列表（供下拉框离线使用）
+     *   curWeek / days     拉取时的"当前周"与本周日期
+     *   jieci / courses    **原始数据**（节次方案 + 每条课程记录）
+     *
+     * 关键点：缓存的是**原始课程记录**而不是某一周的成品网格。
+     * 有了原始数据，任意周次都能在本地用 KbModel.build 算出来，
+     * 于是切上一周/下一周、切学期（同一学期）都不必联网。
+     * 早期版本缓存的是成品数据（只有 data 字段），那种格式没法离线切周次，
+     * 检测到就当作没有缓存，重新联网取一次。
+     */
 
     public Map<String, Object> loadCache() {
+        if (ctx == null) return null;
         File f = new File(ctx.getFilesDir(), CACHE_FILE);
         if (!f.exists()) return null;
         FileInputStream in = null;
@@ -395,18 +412,22 @@ public final class KbRepository {
         }
     }
 
-    public Map<String, Object> loadCachedData() {
+    /** 缓存是否可用（新版结构：含原始 courses 与 jieci） */
+    public boolean hasCache() {
         Map<String, Object> c = loadCache();
-        return c == null ? null : Json.obj(c.get("data"));
+        if (c == null) return false;
+        Object courses = c.get("courses");
+        Object jieci = c.get("jieci");
+        return courses instanceof List && jieci instanceof List && !((List<?>) jieci).isEmpty();
     }
 
-    public void saveCache(Map<String, Object> data) {
+    /** 写入缓存（自动打上 ts） */
+    public void saveCachePayload(Map<String, Object> payload) {
+        if (ctx == null) return;
         try {
-            Map<String, Object> wrap = new LinkedHashMap<>();
-            wrap.put("ts", System.currentTimeMillis());
-            wrap.put("data", data);
+            payload.put("ts", System.currentTimeMillis());
             FileOutputStream out = new FileOutputStream(new File(ctx.getFilesDir(), CACHE_FILE));
-            out.write(Json.write(wrap).getBytes(StandardCharsets.UTF_8));
+            out.write(Json.write(payload).getBytes(StandardCharsets.UTF_8));
             out.flush();
             close(out);
         } catch (Exception e) {
@@ -414,12 +435,144 @@ public final class KbRepository {
         }
     }
 
-    /** 缓存是否属于今天（跨天就需要重取，因为"当前周"会变） */
+    /**
+     * 离线：用缓存的原始数据算出指定周次的课表（结构与 /api/kb 完全一致）。
+     *
+     * @param term 指定学期；为空则用缓存里的学期；与缓存学期不同则返回 null
+     *             （那种情况需要联网单独拉那个学期）。
+     * @return null 表示没有缓存或学期不匹配，需要联网
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> cachedKb(String term, int week) {
+        if (!hasCache()) return null;
+        Map<String, Object> c = loadCache();
+        if (c == null) return null;
+        String cachedTerm = c.get("term") == null ? "" : String.valueOf(c.get("term"));
+        if (term != null && !term.isEmpty() && !term.equals(cachedTerm)) return null;
+
+        List<Map<String, Object>> jieci = (List<Map<String, Object>>) (List<?>) c.get("jieci");
+        List<Map<String, Object>> courses = (List<Map<String, Object>>) (List<?>) c.get("courses");
+        int curWeek = School.num(c.get("curWeek"));
+        if (curWeek <= 0) curWeek = 1;
+        int useWeek = (week >= 1 && week <= 30) ? week : curWeek;
+
+        Map<String, Object> grid = KbModel.build(courses, jieci, useWeek);
+        List<Object> days = c.get("days") instanceof List
+            ? (List<Object>) c.get("days") : new java.util.ArrayList<Object>();
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("xnxqdm", cachedTerm);
+        out.put("termName", c.get("termName") == null ? cachedTerm : String.valueOf(c.get("termName")));
+        out.put("week", useWeek);
+        out.put("curWeek", curWeek);
+        out.put("totalWeeks", 30);
+        out.put("days", days);
+        out.put("curDays", days);
+        out.put("jieci", jieci);
+        out.put("flat", grid.get("flat"));
+        out.put("rows", grid.get("rows"));
+        out.put("totalHeight", grid.get("totalHeight"));
+        out.put("grid", grid.get("grid"));
+        out.put("cached", true);
+        out.put("updatedAt", longOf(c.get("ts")));
+        return out;
+    }
+
+    /** 离线：学期列表（没有缓存返回 null） */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> cachedTerms() {
+        Map<String, Object> c = loadCache();
+        if (c == null) return null;
+        Object terms = c.get("terms");
+        if (!(terms instanceof List)) return null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("terms", terms);
+        // 缓存里记录的当前学期：前端优先选它，否则会退回 terms[0] 导致
+        // 和缓存不一致（换过学期的情况下会触发一次不必要的联网）
+        out.put("currentTerm", c.get("term") == null ? "" : String.valueOf(c.get("term")));
+        out.put("cached", true);
+        out.put("updatedAt", longOf(c.get("ts")));
+        return out;
+    }
+
+    /** 离线：当前周信息（没有缓存返回 null） */
+    public Map<String, Object> cachedWeeks() {
+        Map<String, Object> c = loadCache();
+        if (c == null) return null;
+        if (!hasCache()) return null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("zc", School.num(c.get("curWeek")));
+        out.put("xnxqdm", c.get("term") == null ? "" : String.valueOf(c.get("term")));
+        out.put("days", c.get("days"));
+        out.put("cached", true);
+        out.put("updatedAt", longOf(c.get("ts")));
+        return out;
+    }
+
+    /**
+     * 联网拉取全部原始数据并写入缓存。**这是唯一会为课表联网的方法**，
+     * 只在用户点「更新」、首次没有缓存、或切换了另一个学期时调用。
+     *
+     * @param term 学期代码；为空则取第一个学期
+     */
+    public synchronized Map<String, Object> refreshCache(String term) throws Exception {
+        School school = require();
+        Map<String, Object> payload;
+        try {
+            payload = fetchCachePayload(school, term);
+        } catch (School.Fail e) {
+            if (!e.authFailed) { noteBlocked(e.getMessage()); throw e; }
+            payload = fetchCachePayload(relogin(e), term);
+        }
+        saveCachePayload(payload);
+        blockedUntilMs = 0;
+        return payload;
+    }
+
+    private Map<String, Object> fetchCachePayload(School school, String term) throws Exception {
+        List<Map<String, Object>> terms = school.terms();
+        termsCache = terms;
+
+        String xnxqdm = term;
+        if (xnxqdm == null || xnxqdm.isEmpty()) {
+            xnxqdm = terms.isEmpty() ? "" : String.valueOf(terms.get(0).get("dm"));
+        } else {
+            boolean found = false;
+            for (Map<String, Object> t : terms) {
+                if (xnxqdm.equals(String.valueOf(t.get("dm")))) found = true;
+            }
+            if (!found && !terms.isEmpty()) xnxqdm = String.valueOf(terms.get(0).get("dm"));
+        }
+        String termName = xnxqdm;
+        for (Map<String, Object> t : terms) {
+            if (xnxqdm.equals(String.valueOf(t.get("dm")))) termName = String.valueOf(t.get("mc"));
+        }
+
+        Map<String, Object> wk = school.weeks();
+        int curWeek = wk.get("zc") == null ? 1 : ((Number) wk.get("zc")).intValue();
+        List<Map<String, Object>> jieci = school.jieci(xnxqdm, school.userId());
+        List<Map<String, Object>> courses = school.courses(xnxqdm);
+
+        Map<String, Object> c = new LinkedHashMap<>();
+        c.put("term", xnxqdm);
+        c.put("termName", termName);
+        c.put("terms", terms);
+        c.put("curWeek", curWeek);
+        c.put("days", wk.get("days"));
+        c.put("jieci", jieci);
+        c.put("courses", courses);
+        return c;
+    }
+
+    private static long longOf(Object o) {
+        return o instanceof Number ? ((Number) o).longValue() : 0L;
+    }
+
+    /** 缓存是否属于今天（跨天"当前周"可能变化；现在只作提示用） */
     public boolean cacheIsFreshToday() {
         Map<String, Object> c = loadCache();
         if (c == null) return false;
-        Object v = c.get("ts");
-        long ts = v instanceof Number ? ((Number) v).longValue() : 0;
+        long ts = longOf(c.get("ts"));
         if (ts <= 0) return false;
         return day(System.currentTimeMillis()).equals(day(ts));
     }
@@ -429,26 +582,11 @@ public final class KbRepository {
     }
 
     public void clearCache() {
+        if (ctx == null) return;
         try {
             File f = new File(ctx.getFilesDir(), CACHE_FILE);
             if (f.exists()) f.delete();
         } catch (Exception ignored) {}
-    }
-
-    /** 后台刷新：缓存是今天的就跳过联网 */
-    public boolean refreshIfStale() {
-        if (cacheIsFreshToday()) {
-            Log.i(TAG, "缓存是今天的，跳过联网");
-            return true;
-        }
-        try {
-            saveCache(kb(null, 0, false));
-            Log.i(TAG, "后台刷新成功");
-            return true;
-        } catch (Exception e) {
-            Log.w(TAG, "后台刷新失败: " + e.getMessage());
-            return loadCache() != null;
-        }
     }
 
     /** 退出登录：清凭据、会话、缓存 */

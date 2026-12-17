@@ -20,7 +20,9 @@ import java.util.concurrent.Executors;
 /**
  * 桌面小组件：整周课表缩略图。
  *
- * 取数顺序：今天的缓存 -> 联网（失败则退回旧缓存并提示）。
+ * 取数策略（2026-12 改成"缓存优先、手动更新"）：
+ *   - 平时（打开 App、系统定时刷新、缩放尺寸）只读本地缓存重绘，**不联网**
+ *   - 只有用户点小组件右上角的「刷新」按钮，才联网更新并重写缓存
  * 所有联网都在后台线程做，绝不阻塞小组件的更新回调。
  */
 public class KbWidgetProvider extends AppWidgetProvider {
@@ -28,26 +30,31 @@ public class KbWidgetProvider extends AppWidgetProvider {
     private static final String TAG = "KbWidget";
     private static final ExecutorService POOL = Executors.newSingleThreadExecutor();
 
+    /** 系统定时 / 打开 App 触发：只重绘缓存，不联网 */
     public static final String ACTION_REFRESH = "cn.edu.gzhu.kb.WIDGET_REFRESH";
+    /** 用户点小组件「刷新」按钮：联网更新（唯一会联网的小组件入口） */
+    public static final String ACTION_FORCE_REFRESH = "cn.edu.gzhu.kb.WIDGET_FORCE_REFRESH";
 
     @Override
     public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
-        for (int id : ids) render(ctx, mgr, id);
+        for (int id : ids) render(ctx, mgr, id, false);
     }
 
     @Override
     public void onAppWidgetOptionsChanged(Context ctx, AppWidgetManager mgr, int id, Bundle newOptions) {
-        // 用户缩放/改尺寸时重新排版
-        render(ctx, mgr, id);
+        // 用户缩放/改尺寸时重新排版（只重绘缓存）
+        render(ctx, mgr, id, false);
     }
 
     @Override
     public void onReceive(Context ctx, Intent intent) {
         super.onReceive(ctx, intent);
-        if (ACTION_REFRESH.equals(intent.getAction())) {
+        String action = intent.getAction();
+        if (ACTION_FORCE_REFRESH.equals(action) || ACTION_REFRESH.equals(action)) {
+            boolean force = ACTION_FORCE_REFRESH.equals(action);
             AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
             int[] ids = mgr.getAppWidgetIds(new ComponentName(ctx, KbWidgetProvider.class));
-            for (int id : ids) render(ctx, mgr, id);
+            for (int id : ids) render(ctx, mgr, id, force);
         }
     }
 
@@ -60,45 +67,47 @@ public class KbWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    /** 立即刷新所有小组件（登录后、退出登录后、打开 App 时调用） */
+    /** 立即重绘所有小组件（登录后、退出登录后、打开 App 时调用）；只读缓存，不联网 */
     public static void updateAll(Context ctx) {
         AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
         int[] ids = mgr.getAppWidgetIds(new ComponentName(ctx, KbWidgetProvider.class));
-        for (int id : ids) render(ctx, mgr, id);
+        for (int id : ids) render(ctx, mgr, id, false);
     }
 
     // ------------------------------------------------------------ 渲染
 
     private static void render(Context ctx, AppWidgetManager mgr, int id) {
+        render(ctx, mgr, id, false);
+    }
+
+    private static void render(Context ctx, AppWidgetManager mgr, int id, boolean forceRefresh) {
         final Context app = ctx.getApplicationContext();
         POOL.execute(() -> {
             try {
                 KbRepository repo = AndroidRepo.create(app);
-                Map<String, Object> data = repo.loadCachedData();
                 String note = null;
 
-                if (data == null) {
+                if (forceRefresh) {
+                    // 用户点「刷新」：联网更新缓存
                     if (!repo.hasCredentials()) {
                         note = "请先打开 App 登录";
                     } else {
                         try {
-                            data = repo.kb(null, 0, false);
-                            repo.saveCache(data);
+                            repo.refreshCache(null);
+                            note = "已更新";
                         } catch (Exception e) {
-                            Log.w(TAG, "首次取数失败: " + e.getMessage());
-                            note = "读取失败，点一下重试";
+                            Log.w(TAG, "刷新失败: " + e.getMessage());
+                            String m = e.getMessage() == null ? "" : e.getMessage();
+                            note = (m.contains("限制") || m.contains("频繁"))
+                                ? "被学校限流，稍后再试" : "更新失败，稍后再试";
                         }
                     }
-                } else if (!repo.cacheIsFreshToday() && repo.hasCredentials()) {
-                    // 缓存是昨天的：先保留旧数据，再尝试更新
-                    try {
-                        Map<String, Object> fresh = repo.kb(null, 0, false);
-                        repo.saveCache(fresh);
-                        data = fresh;
-                    } catch (Exception e) {
-                        Log.w(TAG, "刷新失败，继续用旧缓存: " + e.getMessage());
-                        note = "数据可能不是最新";
-                    }
+                }
+
+                // 只读本地缓存；绝不自动联网
+                Map<String, Object> data = repo.cachedKb(null, 0);
+                if (data == null && note == null) {
+                    note = "打开 App 更新课表";
                 }
 
                 Bitmap bmp = null;
@@ -151,7 +160,7 @@ public class KbWidgetProvider extends AppWidgetProvider {
             v.setTextViewText(R.id.widget_msg, note == null ? "暂无课表数据" : note);
         }
 
-        String title = "研究生课表";
+        String title = "gzhu课表";
         if (data != null) {
             title = "第 " + School.num(data.get("week")) + " 周";
             if (note != null) title = title + " · " + note;
@@ -167,8 +176,8 @@ public class KbWidgetProvider extends AppWidgetProvider {
         PendingIntent piOpen = PendingIntent.getActivity(ctx, 0, open, flag);
         v.setOnClickPendingIntent(R.id.widget_root, piOpen);
 
-        // 点"刷新" -> 重新取数
-        Intent refresh = new Intent(ctx, KbWidgetProvider.class).setAction(ACTION_REFRESH);
+        // 点"刷新" -> 联网更新（唯一会联网的入口）
+        Intent refresh = new Intent(ctx, KbWidgetProvider.class).setAction(ACTION_FORCE_REFRESH);
         PendingIntent piRefresh = PendingIntent.getBroadcast(ctx, 1, refresh, flag);
         v.setOnClickPendingIntent(R.id.widget_refresh, piRefresh);
 

@@ -98,14 +98,39 @@ public class LiveLoginCheck {
             + "-" + jieci.get(0).get("jssj") + "]  末节 " + jieci.get(jieci.size() - 1).get("dm")
             + " [" + jieci.get(jieci.size() - 1).get("kssj") + "-" + jieci.get(jieci.size() - 1).get("jssj") + "]");
 
-        System.out.println("\n[6] 免登录：换一个仓库，用保存的凭据直接取数");
+        System.out.println("\n[6] 本地缓存：联网刷新一次，之后离线算任意周");
         MemoryStores.Creds c2 = new MemoryStores.Creds();
         c2.save(user, pass);
-        KbRepository repo2 = new KbRepository(null, c2, new MemoryStores.Cookies());
+        // 用一个真实的文件目录当 Context.filesDir，才能验证 kb.dat 的读写
+        java.io.File cacheDir = new java.io.File("build/live-cache");
+        if (!cacheDir.exists()) cacheDir.mkdirs();
+        java.io.File cacheFile = new java.io.File(cacheDir, "kb.dat");
+        if (cacheFile.exists()) cacheFile.delete();
+        android.content.Context cacheCtx =
+            new android.content.Context(cacheDir, new java.io.File("app/assets"));
+        KbRepository repo2 = new KbRepository(cacheCtx, c2, new MemoryStores.Cookies());
         failures += check("新仓库未登录时 hasSession()=false", !repo2.hasSession());
-        Map<String, Object> kb2 = repo2.kb(null, 0, false);
-        failures += check("用保存的凭据能直接取到课表", kb2.get("flat") instanceof List);
+        failures += check("初始没有缓存", !repo2.hasCache());
+
+        repo2.refreshCache(null);   // 这唯一的联网刷新：登录 + 拉原始数据 + 写缓存
+        failures += check("刷新后写入了缓存", repo2.hasCache());
+
+        Map<String, Object> kb2 = repo2.cachedKb(null, 0);
+        failures += check("从缓存能算出当前周课表", kb2 != null && kb2.get("flat") instanceof List);
+        failures += check("缓存结果带 cached:true", Boolean.TRUE.equals(kb2.get("cached")));
+        failures += check("缓存结果带 updatedAt", num(kb2.get("updatedAt")) > 0);
         System.out.println("    取到课程块 " + ((List<?>) kb2.get("flat")).size() + " 个");
+
+        Map<String, Object> kbW1 = repo2.cachedKb(null, 1);
+        failures += check("同一份缓存可算第 1 周（切周不联网）",
+            kbW1 != null && num(kbW1.get("week")) == 1 && kbW1.get("flat") instanceof List);
+        Map<String, Object> kbW2 = repo2.cachedKb(null, 2);
+        failures += check("同一份缓存可算第 2 周（切周不联网）",
+            kbW2 != null && num(kbW2.get("week")) == 2);
+        failures += check("节次方案来自缓存（左栏时间齐全）",
+            ((List<?>) kb2.get("jieci")).size() > 0
+                && ((Map<?, ?>) ((List<?>) kb2.get("jieci")).get(0)).get("kssj") != null
+                && ((Map<?, ?>) ((List<?>) kb2.get("jieci")).get(0)).get("jssj") != null);
 
         // 这一条对应"经常需要手动登录"：cookie 里有会话标识、但其实已经过期。
         // 旧实现会直接复用这个坏会话，业务接口 401 → 页面跳登录页 → 逼用户重输密码。
